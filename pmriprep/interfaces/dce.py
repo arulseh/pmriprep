@@ -1223,9 +1223,10 @@ class T1MappingInputSpec(BaseInterfaceInputSpec):
         mandatory=True,
         desc="Repetition time in milliseconds (same for all VFA images)",
     )
-    b1_map = File(
-        exists=True,
-        desc="B1+ correction factor map (optional, from B1Mapping)",
+    b1_map = traits.Either(
+        File(exists=True),
+        traits.Enum(None),
+        desc="B1+ correction factor map; absent maps use nominal flip angles",
     )
     brain_mask = File(
         exists=True,
@@ -4607,7 +4608,28 @@ class DCERegistration(SimpleInterface):
         out_file: str,
         out_matrix: str,
     ) -> None:
-        """Apply NIfTI header geometry and emit a matching FSL matrix."""
+        """Transfer header geometry, preserving values on matching spatial grids."""
+        from typing import cast
+
+        from pmriprep.utils.ants_motion import same_spatial_grid, scaled_voxels
+
+        moving = cast(nib.Nifti1Image, nib.load(moving_file))
+        reference = cast(nib.Nifti1Image, nib.load(reference_file))
+        if same_spatial_grid(moving, reference):
+            output_header = reference.header.copy()
+            output_header.set_data_dtype(np.float32)
+            nib.save(
+                nib.Nifti1Image(
+                    moving.get_fdata(dtype=np.float32), reference.affine, output_header,
+                ),
+                out_file,
+            )
+            np.savetxt(
+                out_matrix,
+                scaled_voxels(reference) @ np.linalg.inv(scaled_voxels(moving)),
+            )
+            return
+
         header = FLIRT()
         header.inputs.output_type = "NIFTI_GZ"
         header.inputs.in_file = moving_file

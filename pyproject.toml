@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pmriprep"
-version = "1.0.0rc6"
+version = "1.0.0rc7.dev1"
 description = "PMRIPrep: automated preprocessing and quantification of DSC and DCE MRI"
 readme = "README.md"
 license = "Apache-2.0 AND CC0-1.0 AND BSD-3-Clause"
@@ -62,6 +62,8 @@ dependencies = [
 ]
 
 [project.urls]
+Documentation = "https://pmriprep.readthedocs.io/en/latest/"
+Publication = "https://doi.org/10.64898/2026.11.17.767132"
 Homepage = "https://github.com/arulseh/pmriprep"
 Issues = "https://github.com/arulseh/pmriprep/issues"
 Repository = "https://github.com/arulseh/pmriprep"

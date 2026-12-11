@@ -575,6 +575,65 @@ def test_t1_interface_uniform_fallback_reaches_conversion(
         assert conversion["assumed_t1_ms"] == 850.
 
 
+@pytest.mark.parametrize("case", [
+    "missing", "nominal", "supported", "external", "unity", "uniform", "assumed",
+])
+def test_conversion_b1_support_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str,
+) -> None:
+    """Measured VFA T1 and DCE conversion use consistent flip-angle models."""
+    import nibabel as nib
+
+    from pmriprep.utils.dce_signal import signal_to_concentration
+    from pmriprep.workflows.dce._helpers import _signal_to_concentration_node
+
+    monkeypatch.chdir(tmp_path)
+    shape = (5, 5, 3)
+    signal = np.full(shape + (10,), 100., dtype=np.float32)
+    signal[..., 5:] = 130.
+    t1 = np.full(shape, 1200., dtype=np.float32)
+    b1 = np.full(shape, 1. if case == "unity" else 1.1, dtype=np.float32)
+    for name, data in (("signal", signal), ("t1", t1), ("b1", b1),
+                       ("mask", np.ones(shape, np.uint8))):
+        nib.save(nib.Nifti1Image(data, np.eye(4)), tmp_path / f"{name}.nii.gz")
+    mapping_qc = {
+        "b1_corrected": case == "supported",
+        "b1_valid_fraction": 1. if case in {"supported", "nominal"} else 0.,
+    }
+    if case == "uniform":
+        mapping_qc["t1_correction"] = {
+            "correction_applied": "fallback", "fallback_value_ms": 1200.,
+            "fallback_source": "configured",
+        }
+    output, qc = _signal_to_concentration_node(
+        str(tmp_path / "signal.nii.gz"), str(tmp_path / "mask.nii.gz"),
+        None if case == "assumed" else str(tmp_path / "t1.nii.gz"),
+        str(tmp_path / "b1.nii.gz"),
+        15., .005, 3., 3.8, 5, False, external_t1=case == "external",
+        t1_registration_qc={"qc_status": "PASS"},
+        t1_default_ms=850., t1_mapping_qc=mapping_qc,
+    )
+    expected = signal_to_concentration(
+        signal.astype(np.float64), 15., .005,
+        t1_map=None if case == "assumed" else t1.astype(np.float64),
+        t1_default_ms=850.,
+        b1_map=None if case in {"missing", "nominal"} else b1.astype(np.float64),
+        r1_relaxivity=3.8,
+        baseline_frames=5, convert_to_plasma=False,
+    )
+    np.testing.assert_allclose(nib.load(output).get_fdata(), expected.concentration,
+                               rtol=1e-6, atol=1e-7)
+    assert qc["b1_correction_applied"] is (case not in {"missing", "nominal", "unity"})
+    assert qc.get("b1_dropped_reason") == (
+        "vfa_t1_fitted_without_b1" if case in {"missing", "nominal"} else None
+    )
+    if case in {"assumed", "uniform"}:
+        assert qc["t1_source"] == "assumed"
+        assert qc["assumed_t1_ms"] == (850. if case == "assumed" else 1200.)
+    else:
+        assert qc["t1_source"] == ("external" if case == "external" else "map")
+
+
 def test_t1_mapping_csf_probseg_restricts_qc_not_support(tmp_path: Path) -> None:
     """Anatomical CSF classification must not remove quantitative T1 support."""
     import nibabel as nib

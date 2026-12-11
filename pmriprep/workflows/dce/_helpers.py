@@ -645,6 +645,7 @@ def _signal_to_concentration_node(
         Uniform fallback T1 in milliseconds; None selects the field reference.
     t1_mapping_qc : dict or None, optional
         Mapping provenance distinguishing measured T1 from a uniform fallback map.
+        Measured VFA T1 fitted with nominal angles also uses nominal DCE angles.
 
     Returns
     -------
@@ -709,6 +710,35 @@ def _signal_to_concentration_node(
                 "Failed to load B1 map (%s) — using no B1 correction", exc,
             )
 
+    b1_correction_applied = bool(
+        b1_map is not None
+        and np.any(
+            np.isfinite(b1_map)
+            & (b1_map > 0)
+            & ~np.isclose(b1_map, 1.0, rtol=0.0, atol=1e-6)
+        )
+    )
+    mapping_correction = (t1_mapping_qc or {}).get("t1_correction")
+    uniform_map = (
+        t1_map is not None and not external_t1
+        and isinstance(mapping_correction, dict)
+        and mapping_correction.get("correction_applied") == "fallback"
+    )
+    nominal_vfa_t1 = (
+        t1_map is not None and not external_t1 and not uniform_map
+        and b1_correction_applied
+        and (t1_mapping_qc or {}).get("b1_corrected") is False
+    )
+    if nominal_vfa_t1:
+        import logging
+
+        logging.getLogger("pmriprep.workflows.dce").warning(
+            "VFA T1 was fitted with nominal flip angles; using nominal "
+            "DCE flip angles with the measured T1"
+        )
+        b1_map = None
+        b1_correction_applied = False
+
     # Convert signal to concentration
     result = signal_to_concentration(
         signal=dce_data,
@@ -738,12 +768,8 @@ def _signal_to_concentration_node(
         conversion_qc["vfa_to_dce_registration"] = dict(t1_registration_qc)
     if b1_registration_qc is not None:
         conversion_qc["b1_registration"] = dict(b1_registration_qc)
-    mapping_correction = (t1_mapping_qc or {}).get("t1_correction")
-    uniform_map = (
-        t1_map is not None and not external_t1
-        and isinstance(mapping_correction, dict)
-        and mapping_correction.get("correction_applied") == "fallback"
-    )
+    if nominal_vfa_t1:
+        conversion_qc["b1_dropped_reason"] = "vfa_t1_fitted_without_b1"
     if t1_map is None or uniform_map:
         conversion_qc["t1_source"] = "assumed"
         if uniform_map:
@@ -756,14 +782,7 @@ def _signal_to_concentration_node(
         conversion_qc["assumed_t1_ms"] = assumed_t1
         conversion_qc["assumed_t1_field_strength_t"] = float(field_strength)
         conversion_qc["assumed_t1_policy"] = "uniform_" + source
-    conversion_qc["b1_correction_applied"] = bool(
-        b1_map is not None
-        and np.any(
-            np.isfinite(b1_map)
-            & (b1_map > 0)
-            & ~np.isclose(b1_map, 1.0, rtol=0.0, atol=1e-6)
-        )
-    )
+    conversion_qc["b1_correction_applied"] = b1_correction_applied
     baseline_signal = np.asarray(result.baseline_signal)
     signal_support = (
         np.isfinite(baseline_signal)

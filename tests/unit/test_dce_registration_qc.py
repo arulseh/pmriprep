@@ -522,6 +522,45 @@ def test_header_matrix_applies_original_source_to_reference_grid(
     np.testing.assert_allclose(reapplied_data, expected_data, atol=1e-4)
 
 
+@pytest.mark.parametrize("rounding_mm", [0., 1.5e-5])
+def test_matching_header_grids_preserve_border_voxels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rounding_mm: float,
+) -> None:
+    """Header rounding preserves all samples and publishes their voxel mapping."""
+    from nitransforms.linear import Affine
+    from pmriprep.interfaces.dce import DCERegistration
+
+    moving = tmp_path / "moving.nii.gz"
+    reference = tmp_path / "reference.nii.gz"
+    output = tmp_path / "aligned.nii.gz"
+    matrix = tmp_path / "header.mat"
+    data = np.arange(1, 513, dtype=np.float32).reshape((8, 8, 8))
+    moving_affine = np.diag([1.25, 1.25, 4., 1.])
+    moving_affine[:3, 3] = [-100., -90., -40.]
+    reference_affine = moving_affine.copy()
+    reference_affine[2, 3] -= rounding_mm
+    _save_volume(moving, data, moving_affine)
+    _save_volume(reference, np.ones_like(data), reference_affine)
+
+    def unexpected_resampling(*args, **kwargs):
+        raise AssertionError("Matching grids must preserve the original samples")
+
+    monkeypatch.setattr("pmriprep.interfaces.dce.FLIRT.run", unexpected_resampling)
+    DCERegistration._run_header_alignment(
+        str(moving), str(reference), str(output), str(matrix),
+    )
+    result = nib.load(output)
+    np.testing.assert_array_equal(result.get_fdata(), data)
+    np.testing.assert_array_equal(result.affine, nib.load(reference).affine)
+    assert result.get_data_dtype() == np.dtype("float32")
+    transform = Affine.from_filename(matrix, fmt="fsl", moving=moving, reference=reference)
+    voxel_mapping = (
+        np.linalg.inv(nib.load(moving).affine)
+        @ transform.matrix @ nib.load(reference).affine
+    )
+    np.testing.assert_allclose(voxel_mapping, np.eye(4), atol=1e-10)
+
+
 class TestDCERegistrationQCStatusGating:
     """qc_status routing under the recalibrated cross-modal thresholds.
 
