@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from pmriprep.config.dce import DCEConfig
 from pmriprep.workflows.dce.base import (
     init_dce_anatomical_masks_wf,
@@ -24,6 +26,65 @@ def _names(config: DCEConfig) -> set[str]:
         config=config, subject_id="0001", session_id="0001",
     )
     return set(workflow.list_node_names())
+
+
+@pytest.mark.parametrize("reject_b1", [False, True])
+def test_optional_b1_crosses_t1_workflow_handoff(
+    tmp_path: Path, reject_b1: bool,
+) -> None:
+    """An absent correction reaches nominal-angle fitting through cached outputs."""
+    import nibabel as nib
+    import numpy as np
+    from traits.trait_errors import TraitError
+
+    workflow = init_dce_t1_b1_wf(
+        config=DCEConfig(), subject_id="synthetic", session_id=None,
+    )
+    shape = (8, 8, 8)
+    angles = [3., 10., 20.]
+    files = []
+    e1 = np.exp(-20. / 1200.)
+    for i, angle in enumerate(angles):
+        alpha = np.deg2rad(angle * (1. if reject_b1 else 1.1))
+        signal = 1000. * (1. - e1) * np.sin(alpha) / (1. - e1 * np.cos(alpha))
+        file = tmp_path / f"vfa_{i}.nii.gz"
+        nib.save(nib.Nifti1Image(np.full(shape, signal), np.eye(4)), file)
+        files.append(str(file))
+    b1 = tmp_path / "b1.nii.gz"
+    nib.save(nib.Nifti1Image(np.full(shape, 1.1), np.eye(4)), b1)
+    transform = workflow.get_node("transform_b1_to_vfa")
+    transform.base_dir = str(tmp_path / "work")
+    transform.inputs.b1_map_file = str(b1)
+    transform.inputs.vfa_ref_file = files[0]
+    if reject_b1:
+        matrix = tmp_path / "identity.mat"
+        np.savetxt(matrix, np.eye(4))
+        transform.inputs.transform_matrix = str(matrix)
+        transform.inputs.registration_qc = {"qc_status": "POOR"}
+    transform.run()
+    mapping = workflow.get_node("t1_mapping")
+    assert workflow._graph.get_edge_data(transform, mapping)["connect"] == [
+        ("out_file", "b1_map"),
+    ]
+    mapping.base_dir = str(tmp_path / "work")
+    mapping.inputs.vfa_files = files
+    mapping.inputs.brain_mask = str(b1)
+    mapping.inputs.flip_angles = angles
+    mapping.inputs.tr = 20.
+    mapping.inputs.t1_method = "wlls"
+    mapping.inputs.t1_correction_mode = "none"
+    mapping.input_source = {
+        "b1_map": (
+            str(Path(transform.output_dir()) / "result_transform_b1_to_vfa.pklz"),
+            "out_file",
+        ),
+    }
+    result = mapping.run()
+    assert result.outputs.qc_metrics["b1_corrected"] is (not reject_b1)
+    assert result.outputs.qc_metrics["b1_valid_fraction"] == (0. if reject_b1 else 1.)
+    assert Path(result.outputs.out_file).is_file()
+    with pytest.raises(TraitError):
+        mapping.set_input("b1_map", str(tmp_path / "missing.nii.gz"))
 
 
 def test_t1_b1_workflow_vfa_mode() -> None:

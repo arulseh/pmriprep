@@ -1,3 +1,11 @@
+1.0.0rc7.dev1 (2026-12-11)
+==========================
+
+* FIX: Continue VFA T1 mapping with nominal flip angles when B1+ registration
+  rejects the correction map.
+* FIX: Preserve image values during DCE header alignment on matching grids.
+* FIX: Use nominal DCE flip angles when VFA T1 was fitted without B1+.
+
 1.0.0rc6 (2026-11-10)
 =====================
 

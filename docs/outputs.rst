@@ -48,6 +48,7 @@ CBV. NAWM-normalized CBV uses AUC-based CBV.
 Accepted VFA T1 mapping emits a millisecond ``T1map`` in the native DCE reference
 grid. Population-T1 fallbacks and external T1 maps are consumed without being
 republished. B1+ maps are used for correction but are not emitted as derivatives.
+When B1+ correction is applied, external T1 maps are assumed to be B1+-accurate.
 
 DCE outputs include a binary QC mask for fit quality and parameter identification.
 Quantitative maps are not filtered. Regional statistics summarize finite voxels
