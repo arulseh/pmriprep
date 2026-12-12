@@ -1519,8 +1519,8 @@ def _transform_b1_to_vfa(
         Whether magnitude registration is required rather than header transfer.
     registration_source_file : str or None
         Image defining the moving-image grid in which ``transform_matrix`` was
-        estimated. Precomputed B1+ is first resampled to this DCE grid so the
-        inverse FLIRT matrix is applied in its native scaled-mm frame.
+        estimated. Its FLIRT scaled-mm coordinates are converted to the B1+
+        source grid for direct transfer into VFA space.
 
     Returns
     -------
@@ -1544,32 +1544,37 @@ def _transform_b1_to_vfa(
         )
 
     if transform_matrix is not None:
-        registered_source = b1_map_file
         if registration_source_file is not None:
             from pathlib import Path
+            from typing import cast
 
             import nibabel as nib  # type: ignore[import-untyped]
             import numpy as np
 
-            from pmriprep.workflows.dce._helpers import _resample_b1_ratio_to_img
+            from pmriprep.utils.ants_motion import scaled_voxels
 
-            b1_img = nib.load(b1_map_file)
-            source_img = nib.load(registration_source_file)
+            b1_source_img = cast(nib.Nifti1Image, nib.load(b1_map_file))
+            source_img = cast(nib.Nifti1Image, nib.load(registration_source_file))
             same_grid = (
-                b1_img.shape[:3] == source_img.shape[:3]  # type: ignore[attr-defined]
-                and float(np.abs(b1_img.affine - source_img.affine).max()) < 1e-4  # type: ignore[attr-defined]
+                b1_source_img.shape[:3] == source_img.shape[:3]
+                and float(np.abs(b1_source_img.affine - source_img.affine).max()) < 1e-4
             )
             if not same_grid:
-                on_source_grid = _resample_b1_ratio_to_img(b1_img, source_img)
-                registered_source = str(
-                    Path.cwd() / "b1_map_dce_registration_grid.nii.gz"
+                # FLIRT matrices act on scaled-mm coordinates of their source grid.
+                b1_to_source = (
+                    scaled_voxels(source_img)
+                    @ np.linalg.inv(source_img.affine)
+                    @ b1_source_img.affine
+                    @ np.linalg.inv(scaled_voxels(b1_source_img))
                 )
-                nib.save(on_source_grid, registered_source)
+                direct_matrix = np.loadtxt(transform_matrix) @ b1_to_source
+                transform_matrix = str(Path.cwd() / "b1_to_vfa.mat")
+                np.savetxt(transform_matrix, direct_matrix, fmt="%.15g")
 
         from pmriprep.workflows.dce._helpers import _apply_registered_b1_ratio
 
         return _apply_registered_b1_ratio(
-            registered_source, vfa_ref_file, transform_matrix, registration_qc,
+            b1_map_file, vfa_ref_file, transform_matrix, registration_qc,
             "b1_map_vfa_space.nii.gz",
         )
 
