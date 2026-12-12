@@ -1,3 +1,8 @@
+1.0.0rc7.dev2 (2026-12-12)
+==========================
+
+* FIX: Preserve precomputed B1+ coverage during direct transfer to VFA space.
+
 1.0.0rc7.dev1 (2026-12-11)
 ==========================
 

@@ -149,35 +149,72 @@ def test_registered_b1_preserves_ratio_over_valid_support(
     assert np.any(output == 0)
 
 
-def test_precomputed_b1_is_regridded_before_dce_to_vfa_transform(
-    tmp_path: Path, monkeypatch,
+@pytest.mark.parametrize("b1_x_direction", [1, -1])
+def test_precomputed_b1_direct_transfer_preserves_alignment_and_slab_edge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, b1_x_direction: int,
 ) -> None:
-    """The inverse FLIRT matrix is applied in its DCE moving-image frame."""
+    """A known rigid alignment preserves the B1 field beyond the DCE slab."""
     from nibabel.processing import resample_from_to
 
+    b1_affine = np.diag([2.0 * b1_x_direction, 2.0, 2.0, 1.0])
+    b1_affine[:3, 3] = [-6.0 if b1_x_direction == 1 else 16.0, -6.0, -6.0]
+    b1_shape = (12, 12, 12)
+    b1_world = nib.affines.apply_affine(
+        b1_affine, np.indices(b1_shape).reshape(3, -1).T,
+    )
+    gradient = np.array([0.001, 0.002, 0.003])
     b1_file = _write_image(
         tmp_path / "b1_coarse.nii.gz",
-        np.full((2, 2, 2), 0.9),
-        np.diag([2.0, 2.0, 2.0, 1.0]),
+        (0.9 + b1_world @ gradient).reshape(b1_shape), b1_affine,
     )
+    target_shape = (5, 6, 4)
+    dce_affine = np.diag([1.0, 1.0, 2.0, 1.0])
+    vfa_affine = dce_affine.copy()
+    vfa_affine[:3, 3] = [0.2, 0.3, 0.4]
     dce_file = _write_image(
-        tmp_path / "dce_reference.nii.gz", np.ones((4, 4, 4)), np.eye(4),
+        tmp_path / "dce_reference.nii.gz", np.ones(target_shape), dce_affine,
     )
     vfa_file = _write_image(
-        tmp_path / "vfa_reference.nii.gz", np.ones((4, 4, 4)), np.eye(4),
+        tmp_path / "vfa_reference.nii.gz", np.ones(target_shape), vfa_affine,
     )
+    angle = np.deg2rad(10.0)
+    physical_transform = np.array([
+        [np.cos(angle), -np.sin(angle), 0.0, 0.35],
+        [np.sin(angle), np.cos(angle), 0.0, -0.2],
+        [0.0, 0.0, 1.0, -1.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+    target_fsl = np.diag([-1.0, 1.0, 2.0, 1.0])
+    target_fsl[0, 3] = 4.0
+    b1_fsl = np.diag([2.0, 2.0, 2.0, 1.0])
+    if b1_x_direction == 1:
+        b1_fsl[0, 0] = -2.0
+        b1_fsl[0, 3] = 22.0
     matrix = tmp_path / "dce_to_vfa.mat"
-    matrix.write_text("1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1\n")
-    applied_source_grids: list[tuple[tuple[int, ...], np.ndarray]] = []
+    np.savetxt(
+        matrix,
+        target_fsl @ np.linalg.inv(vfa_affine) @ physical_transform
+        @ dce_affine @ np.linalg.inv(target_fsl),
+    )
 
-    def _fake_run(command, **_kwargs):
+    def _fake_run(command: list[str], **_kwargs: object) -> SimpleNamespace:
         source_img = nib.load(command[command.index("-in") + 1])
         reference_img = nib.load(command[command.index("-ref") + 1])
-        applied_source_grids.append((source_img.shape, source_img.affine.copy()))
+        assert source_img.shape == b1_shape
+        np.testing.assert_allclose(source_img.affine, b1_affine)
+        applied = np.loadtxt(command[command.index("-init") + 1])
+        world_transform = (
+            reference_img.affine @ np.linalg.inv(target_fsl) @ applied
+            @ b1_fsl @ np.linalg.inv(source_img.affine)
+        )
+        np.testing.assert_allclose(world_transform, physical_transform, atol=1e-7)
         interpolation = command[command.index("-interp") + 1]
         order = 0 if interpolation == "nearestneighbour" else 1
+        moved = nib.Nifti1Image(
+            source_img.get_fdata(), world_transform @ source_img.affine,
+        )
         nib.save(
-            resample_from_to(source_img, reference_img, order=order),
+            resample_from_to(moved, reference_img, order=order),
             command[command.index("-out") + 1],
         )
         return SimpleNamespace(returncode=0, stderr="")
@@ -194,9 +231,14 @@ def test_precomputed_b1_is_regridded_before_dce_to_vfa_transform(
     )
 
     assert result is not None
-    assert applied_source_grids
-    assert all(shape == (4, 4, 4) for shape, _ in applied_source_grids)
-    assert all(np.allclose(affine, np.eye(4)) for _, affine in applied_source_grids)
+    target_world = nib.affines.apply_affine(
+        vfa_affine, np.indices(target_shape).reshape(3, -1).T,
+    )
+    source_world = nib.affines.apply_affine(np.linalg.inv(physical_transform), target_world)
+    expected = (0.9 + source_world @ gradient).reshape(target_shape)
+    output = nib.load(result).get_fdata()
+    np.testing.assert_allclose(output, expected, rtol=1e-6, atol=1e-7)
+    assert np.all(output[:, :, -1] > 0)
 
 
 def test_poor_b1_registration_uses_nominal_flip_angle(tmp_path: Path) -> None:
