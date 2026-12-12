@@ -5,7 +5,6 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   build-and-test:
@@ -27,15 +26,20 @@ jobs:
         with:
           persist-credentials: false
 
-      # Static version lives in pyproject.toml (no git-tag/semver scheme), so read
-      # it directly for an image tag; sanitize the branch name for Docker tag rules.
-      - name: Read package version and branch
+      - name: Select container package and version
         id: meta_prep
-        env:
-          REF_NAME: ${{ github.ref_name }}
         run: |
+          image="${REGISTRY}/${GITHUB_REPOSITORY}"
+          versioned=true
+          case "$GITHUB_REF" in
+            refs/heads/main) channel=main ;;
+            refs/heads/develop) image+=-dev; channel=develop ;;
+            *) image+=-dev; channel="ref-${GITHUB_REF_NAME//\//-}"; versioned=false ;;
+          esac
+          echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "version=$(grep -m1 '^version = ' pyproject.toml | sed -E 's/^version = "([^"]+)".*/\1/')" >> "$GITHUB_OUTPUT"
-          echo "branch=${REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "versioned=$versioned" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -52,14 +56,14 @@ jobs:
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ steps.meta_prep.outputs.image }}
           labels: |
             org.opencontainers.image.version=${{ steps.meta_prep.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0 AND CC0-1.0 AND BSD-3-Clause
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=${{ steps.meta_prep.outputs.version }},enable={{is_default_branch}}
-            type=raw,value=${{ steps.meta_prep.outputs.branch }}
+            type=raw,value=latest,enable=${{ steps.meta_prep.outputs.channel == 'main' }}
+            type=raw,value=${{ steps.meta_prep.outputs.version }},enable=${{ steps.meta_prep.outputs.versioned }}
+            type=raw,value=${{ steps.meta_prep.outputs.channel }}
             type=sha,prefix=sha-
 
       # Build and load locally for testing (don't push yet)
@@ -94,4 +98,4 @@ jobs:
 
       # Push the already-tested image (no rebuild)
       - name: Push tested image
-        run: docker image push --all-tags "${REGISTRY}/${IMAGE_NAME}"
+        run: docker image push --all-tags "${{ steps.meta_prep.outputs.image }}"
